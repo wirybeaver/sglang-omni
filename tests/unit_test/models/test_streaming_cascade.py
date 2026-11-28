@@ -76,6 +76,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
+    TOOL_CALL,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
     TURN_DONE,
@@ -2150,6 +2151,73 @@ async def test_running_transcript_cuts_an_utterance_at_commit_plus_tail():
         ("hello", False),
         ("hello", True),
     ]
+
+
+@pytest.mark.asyncio
+async def test_ming_audio_profile_speaks_a_tool_call_from_a_transcript() -> None:
+    settings = profile_config("ming3-audio").component_graph()
+    dialog = COMPONENTS.build(settings.node("dialog").component)
+    generator = COMPONENTS.build(settings.node("llm").component)
+    synth = COMPONENTS.build(settings.node("tts").component)
+    recognizer = COMPONENTS.build(settings.node("asr").component)
+
+    def transcribe(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/audio/transcriptions"
+        assert b"RIFF" in request.content
+        return httpx.Response(200, json={"text": "Did you find it?"})
+
+    def chat(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["tool_choice"] == "auto"
+        assert body["messages"][-1] == {"role": "user", "content": "Did you find it?"}
+        assert body["tools"][0]["function"]["name"] == "tts_start"
+        call = {
+            "index": 0,
+            "id": "call_1",
+            "function": {"name": "tts_start", "arguments": '{"text":"Found it."}'},
+        }
+        delta = json.dumps({"choices": [{"delta": {"tool_calls": [call]}}]})
+        return httpx.Response(
+            200,
+            text=f"data: {delta}\n\ndata: "
+            '{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+        )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["stream"] is False
+        assert body["response_format"] == "pcm"
+        assert body["sample_rate"] == 24000
+        assert body["input"] == "Found it."
+        return httpx.Response(
+            200, content=b"\x00\x40", headers={"X-Sample-Rate": "24000"}
+        )
+
+    await recognizer.client.aclose()
+    recognizer.client = httpx.AsyncClient(transport=httpx.MockTransport(transcribe))
+    transcript = await drain(
+        recognizer,
+        [
+            control_chunk(SPEECH_STARTED, t_ms=0),
+            TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16),
+            control_chunk(SPEECH_STOPPED, t_ms=20),
+        ],
+    )
+    prompts = await drain(dialog, transcript)
+    await generator.client.aclose()
+    generator.client = httpx.AsyncClient(transport=httpx.MockTransport(chat))
+    calls = await drain(
+        generator, [chunk for chunk in prompts if chunk.format == MESSAGES]
+    )
+    outputs = await drain(dialog, calls)
+    await synth.client.aclose()
+    synth.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(
+        synth, [chunk for chunk in outputs if chunk.format == TOOL_CALL]
+    )
+    (spoken,) = [chunk for chunk in outputs if chunk.modality == AUDIO]
+    assert np.frombuffer(spoken.payload, dtype="<f4").tolist() == [0.5]
+    assert control_type(outputs[-1]) == TURN_DONE
 
 
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
