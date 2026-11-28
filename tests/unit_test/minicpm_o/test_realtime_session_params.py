@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import json
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -112,7 +113,7 @@ def voice(
         is_listen=not pcm or end_of_turn,
         model_end_of_turn=end_of_turn,
         is_speech_cut=False,
-        delegates=list(delegates),
+        delegates=[{"task": task} for task in delegates],
     )
 
 
@@ -561,6 +562,31 @@ async def open_adapter_with_a_call(coordinator: VoiceCoordinator) -> Interaction
     adapter, _ = await open_adapter(coordinator)
     await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
     return adapter
+
+
+@pytest.mark.asyncio
+async def test_sage_result_preserves_the_call_query_and_timer_event() -> None:
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    completion = voice(b"", end_of_turn=True)
+    completion["delegates"] = [{"query": "set a timer"}]
+    await run_unit(adapter, coordinator, 0, 1, completion)
+    call = next(event for event in events if isinstance(event, FunctionCallFinished))
+    assert json.loads(call.arguments) == {"query": "set a timer"}
+    await adapter.answer_call(
+        call.call_id, '{"event":"time_up","content":"Timer expired."}'
+    )
+    await adapter.close()
+    [(control, stages, _)] = coordinator.controlled
+    assert stages == ["thinker"]
+    assert json.loads(control.payload["responses"][0]["response"]) == {
+        "type": "delegate_result",
+        "task_id": call.call_id,
+        "status": "ok",
+        "query": "set a timer",
+        "event": "time_up",
+        "content": "Timer expired.",
+    }
 
 
 @pytest.mark.asyncio

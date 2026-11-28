@@ -28,6 +28,11 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
+from sglang_omni.models.minicpm_o.sage_interaction import (
+    SAGE_DELEGATE_UNIT_TOKENS,
+    delegate_query,
+    delegate_result,
+)
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
     REQUIRED_SPECIAL_TOKENS,
@@ -171,6 +176,16 @@ class ThinkerAdapter(ARSessionAdapter):
 
     def backend_token_ids_of(self, text: str) -> list[int]:
         """The backend span a call's result enters the history as: no text inside it reads as a special token, so a result can neither open a span nor switch the model between speaking and listening."""
+        if self.special.delegate_action is not None:
+            return [
+                self.tokenizer.convert_tokens_to_ids("<|im_start|>"),
+                *self.tokenizer.encode(
+                    "tool\n" + text, add_special_tokens=False, split_special_tokens=True
+                ),
+                self.tokenizer.convert_tokens_to_ids("<|im_end|>"),
+            ]
+        else:
+            pass
         delegate_tokens = self.special.delegate_tokens
         assert delegate_tokens is not None
         sanitized = text
@@ -312,12 +327,21 @@ class ThinkerAdapter(ARSessionAdapter):
             state.backend_token_ids = []
         else:
             backend_token_ids = []
-        own_token_ids = [*plan["token_ids"], *backend_token_ids]
+        if self.special.delegate_action is None:
+            own_token_ids = [*plan["token_ids"], *backend_token_ids]
+            media_offset = 0
+            request_token_budget = sampling.max_new_tokens_per_unit
+        else:
+            own_token_ids = [*backend_token_ids, *plan["token_ids"]]
+            media_offset = len(backend_token_ids)
+            request_token_budget = max(
+                SAGE_DELEGATE_UNIT_TOKENS, sampling.max_new_tokens_per_unit
+            )
         token_ids = [*prefix, *own_token_ids, *suffix]
         perception_embedding_spans = [
             EmbeddingSpan(
-                start=span["token_start"],
-                end=span["token_end"],
+                start=media_offset + span["token_start"],
+                end=media_offset + span["token_end"],
                 input_embeds=plan["input_embeds"][
                     span["embedding_start"] : span["embedding_end"]
                 ],
@@ -336,7 +360,7 @@ class ThinkerAdapter(ARSessionAdapter):
             ),
         ]
         sampling_params = SamplingParams(
-            max_new_tokens=sampling.max_new_tokens_per_unit,
+            max_new_tokens=request_token_budget,
             temperature=1.0,
             top_p=1.0,
             top_k=-1,
@@ -358,7 +382,7 @@ class ThinkerAdapter(ARSessionAdapter):
         return DuplexUnitRequestData(
             req=adapter_request,
             input_ids=torch.tensor(token_ids),
-            max_new_tokens=sampling.max_new_tokens_per_unit,
+            max_new_tokens=request_token_budget,
             stage_payload=payload,
             thinker_state=state,
             # note (0xtoward): The last <unit> is the unit's own; a system prompt ahead of it may spell one.
@@ -366,7 +390,8 @@ class ThinkerAdapter(ARSessionAdapter):
                 index
                 for index, token_id in enumerate(token_ids)
                 if token_id == self.special.unit
-            ),
+            )
+            - media_offset,
             unit_embedding_spans=spans,
             is_listen_forced=is_listen_forced,
             is_interrupted=is_interrupted,
@@ -437,16 +462,44 @@ class ThinkerAdapter(ARSessionAdapter):
         else:
             pass
         output_token_ids = [int(token_id) for token_id in data.output_ids]
-        is_spoken, tasks = self.split_delegates(state, data.generated_unit_ids)
+        action = output_token_ids[0] if output_token_ids else None
+        is_delegate_action = (
+            self.special.delegate_action is not None
+            and action == self.special.delegate_action
+        )
+        is_speech_interrupted = (
+            self.special.delegate_action is not None
+            and not data.is_turn_ended_at_start
+            and (action == self.special.listen or is_delegate_action)
+        )
+        if is_delegate_action:
+            query = delegate_query(
+                self.tokenizer.decode(data.generated_unit_ids, skip_special_tokens=True)
+            )
+            tasks = [query] if query else []
+            is_spoken = [False] * len(data.generated_unit_ids)
+            argument_name = "query"
+        else:
+            is_spoken, tasks = self.split_delegates(state, data.generated_unit_ids)
+            argument_name = "task"
         for task in tasks:
             logger.info(
                 f"Session {session_identity.id} unit {data.unit_index} delegates {task!r}"
             )
-        ends_own_turn = not data.is_interrupted and (
-            self.special.turn_eos in output_token_ids
-            or any(ends_turn for _, _, ends_turn in data.talker_conditions)
+        ends_own_turn = (
+            not is_delegate_action
+            and not data.is_interrupted
+            and (
+                self.special.turn_eos in output_token_ids
+                or any(ends_turn for _, _, ends_turn in data.talker_conditions)
+            )
         )
-        is_turn_ending = data.is_interrupted or ends_own_turn
+        is_turn_ending = (
+            data.is_interrupted
+            or ends_own_turn
+            or is_speech_interrupted
+            or is_delegate_action
+        )
         if ends_own_turn:
             state.drain_units_left = MAX_DRAIN_UNITS
             state.speech_detector.reset()
@@ -508,9 +561,9 @@ class ThinkerAdapter(ARSessionAdapter):
                 output_token_ids and output_token_ids[0] == self.special.listen
             ),
             end_of_turn=is_turn_ending,
-            is_interrupted=data.is_interrupted,
+            is_interrupted=data.is_interrupted or is_speech_interrupted,
             hears_user=data.hears_user,
-            delegates=tasks,
+            delegates=[{argument_name: task} for task in tasks],
         )
         return data.stage_payload
 
@@ -608,7 +661,7 @@ class OutputConverter:
         self.reply: Reply | None = None
         self.serial: int = 0
         self.call_serial: int = 0
-        self.unanswered_call_ids: set[str] = set()
+        self.unanswered_calls: dict[str, dict[str, str]] = {}
 
     def cancel(self) -> KeptReply | None:
         """Mark the open reply cancelled and keep it through the last unit the client received; None when no reply is open or it is already cancelled."""
@@ -620,10 +673,10 @@ class OutputConverter:
             reply.keep_through_unit = reply.last_delivered_unit
             return KeptReply(turn=reply.turn, keep_through_unit=reply.keep_through_unit)
 
-    def answer(self, call_id: str) -> None:
+    def answer(self, call_id: str) -> dict[str, str]:
         """Take call_id off the calls waiting for their result; a call the session never made, or one already answered, is the client's error."""
-        if call_id in self.unanswered_call_ids:
-            self.unanswered_call_ids.remove(call_id)
+        if call_id in self.unanswered_calls:
+            return self.unanswered_calls.pop(call_id)
         else:
             raise ProtocolError(
                 "invalid_request",
@@ -740,11 +793,11 @@ class OutputConverter:
                 )
             else:
                 pass
-            for task in value["delegates"]:
+            for arguments in value["delegates"]:
                 reply.call_count += 1
                 call_id = f"{output.session_identity.id}-call-{self.call_serial}"
                 self.call_serial += 1
-                self.unanswered_call_ids.add(call_id)
+                self.unanswered_calls[call_id] = arguments
                 events.append(
                     FunctionCallFinished(
                         reply.response_id,
@@ -753,7 +806,7 @@ class OutputConverter:
                         output_index=reply.call_count,
                         call_id=call_id,
                         name=DELEGATE_FUNCTION_NAME,
-                        arguments=json.dumps({"task": task}),
+                        arguments=json.dumps(arguments),
                     )
                 )
         else:
@@ -807,10 +860,12 @@ class RealtimeAdapter(CoordinatorAdapter):
             # note (cuzmi): No one is left to hear the answer to a task delegated while the session closes.
             pass
         else:
+            arguments = self.output_converter.unanswered_calls[event.call_id]
+            task_text = (
+                arguments["query"] if "query" in arguments else arguments["task"]
+            )
             task = asyncio.create_task(
-                self.complete_delegated_task(
-                    event.call_id, json.loads(event.arguments)["task"]
-                )
+                self.complete_delegated_task(event.call_id, task_text)
             )
             self.delegated_tasks.add(task)
             task.add_done_callback(self.forget_delegated_task)
@@ -897,7 +952,11 @@ class RealtimeAdapter(CoordinatorAdapter):
                 "item.output",
             )
         else:
-            self.output_converter.answer(call_id)
+            arguments = self.output_converter.answer(call_id)
+        if "query" in arguments:
+            output = delegate_result(call_id, arguments["query"], output)
+        else:
+            pass
         await self.client.control_session(
             self.session_identity,
             tool_response_chunk(
@@ -923,8 +982,7 @@ def build_realtime_deployment(
             request_builder=lambda session: OmniRequest(
                 None,
                 params={
-                    "instructions": session.get("instructions")
-                    or "Streaming Omni Conversation.",
+                    "instructions": session.get("instructions") or "",
                     **config.sampling.model_dump(),
                     **session.get("sglang", {}).get("sampling", {}),
                     **{

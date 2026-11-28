@@ -114,6 +114,35 @@ def test_audio_plan_without_image(
     assert torch.equal(plan["input_embeds"][embedding_start:], audio)
 
 
+def test_sage_audio_unit_ends_with_its_trained_audio_marker(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    tokenizer = state.tokenizer
+    marker_ids = {
+        "<unit>": 1,
+        "<|audio_start|>": 7,
+        "<|audio_end|>": 8,
+        "<|delegate|>": 9,
+    }
+    tokenizer.convert_tokens_to_ids.side_effect = lambda token: marker_ids.get(token, 0)
+    tokenizer.encode.return_value = [4]
+    perception = MiniCPMOPerceptionState.open(
+        tokenizer=tokenizer,
+        processor=state.processor,
+        audio_encoder=state.audio_encoder,
+        image_encoder=state.image_encoder,
+        max_slice_nums=1,
+        mel_filter_bank=state.mel_filter_bank,
+        prompt="",
+        reference_embeds=torch.zeros(1, 4),
+    )
+    perception.audio_chunk_index = 2
+    plan = perception.build_step_plan(torch.zeros(2, 4))
+    assert plan["token_ids"] == [1, 7, 0, 0, 8]
+    [audio] = plan["embedding_spans"]
+    assert (audio["token_start"], audio["token_end"]) == (2, 4)
+
+
 @pytest.mark.parametrize("chunk_index", [1, 2])
 def test_image_plan_follows_official_slice_order(
     state: MiniCPMOPerceptionState, chunk_index: int
@@ -521,6 +550,7 @@ def reference_processor() -> Mock:
 def test_sessions_share_one_encoding_per_reference_audio() -> None:
     """Opening sessions encodes each distinct reference once; the least recently used one is evicted past the capacity."""
     tokenizer = Mock(unk_token_id=0)
+    tokenizer.convert_tokens_to_ids.return_value = tokenizer.unk_token_id
     tokenizer.encode.return_value = [7]
     encoder = tiny_audio_encoder(pool_step=5)
     encoder.forward = Mock(wraps=encoder.forward)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.minicpm_o.sage_interaction import SAGE_DELEGATE_UNIT_TOKENS
 from sglang_omni.models.minicpm_o.special_tokens import MiniCPMOSpecialTokenIds
 from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
 
@@ -91,7 +92,16 @@ def duplex_sample_batch(
     undecided_rows: list[int] = []
     for row, thinker_state in enumerate(thinker_states):
         sampling = thinker_state.sampling
-        if generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
+        if generation_steps[row] == 0:
+            thinker_state.is_delegate_unit = False
+        else:
+            pass
+        token_budget = (
+            SAGE_DELEGATE_UNIT_TOKENS
+            if thinker_state.is_delegate_unit
+            else sampling.max_new_tokens_per_unit
+        )
+        if generation_steps[row] >= token_budget - 1:
             decided_token_ids[row] = special_tokens.chunk_eos
         elif generation_steps[row] == 0 and listen_forced_flags[row]:
             decided_token_ids[row] = special_tokens.listen
@@ -105,6 +115,26 @@ def duplex_sample_batch(
     undecided_logits = logits[
         torch.tensor(undecided_rows, dtype=torch.long, device=device)
     ].float()
+    if special_tokens.delegate_action is not None:
+        decision_rows = [
+            index
+            for index, row in enumerate(undecided_rows)
+            if generation_steps[row] == 0
+        ]
+        if decision_rows:
+            action_ids = [
+                special_tokens.listen,
+                special_tokens.speak,
+                special_tokens.delegate_action,
+            ]
+            action_logits = undecided_logits[decision_rows][:, action_ids]
+            undecided_logits[decision_rows] = -torch.inf
+            for column, token_id in enumerate(action_ids):
+                undecided_logits[decision_rows, token_id] = action_logits[:, column]
+        else:
+            pass
+    else:
+        pass
     # note (Junnan Li): The first sample must use the unscaled model distribution.
     first_token_ids = sample_rows(
         undecided_logits,
@@ -151,14 +181,27 @@ def duplex_sample_batch(
         history = thinker_state.generated_history
         history.append(candidate_token_id)
         del history[: -sampling.repetition_window_size]
+        is_sage_decision = (
+            special_tokens.delegate_action is not None
+            and generation_steps[undecided_rows[candidate_position]] == 0
+        )
+        if is_sage_decision and candidate_token_id == special_tokens.delegate_action:
+            thinker_state.is_delegate_unit = True
+        else:
+            pass
         if (
             candidate_token_id == special_tokens.listen
+            and not is_sage_decision
             and not thinker_state.is_turn_ended
         ):
             candidate_token_id = special_tokens.tts_bos
         else:
             pass
-        if candidate_token_id == special_tokens.turn_eos:
+        if (
+            thinker_state.is_delegate_unit
+            or (is_sage_decision and candidate_token_id == special_tokens.listen)
+            or candidate_token_id == special_tokens.turn_eos
+        ):
             thinker_state.is_turn_ended = True
         elif candidate_token_id not in special_tokens.chunk_terminators:
             thinker_state.is_turn_ended = False

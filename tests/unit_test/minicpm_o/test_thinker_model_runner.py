@@ -777,7 +777,9 @@ def test_speech_verify_capacity_is_checked_before_graph_capture(
             bootstrap_module.create_thinker_scheduler(server_args, speech_enabled=True)
 
 
-def duplex_tokenizer(*, has_delegate_tokens: bool = False) -> Mock:
+def duplex_tokenizer(
+    *, has_delegate_tokens: bool = False, extra_tokens: tuple[str, ...] = ()
+) -> Mock:
     """The duplex tokens, then the delegate tokens when has_delegate_tokens; any other token is unknown."""
     tokenizer = Mock(unk_token_id=0, bad_token_ids=list(BAD_TOKEN_IDS))
     special_tokens = (
@@ -785,6 +787,7 @@ def duplex_tokenizer(*, has_delegate_tokens: bool = False) -> Mock:
         if has_delegate_tokens
         else REQUIRED_SPECIAL_TOKENS
     )
+    special_tokens = (*special_tokens, *extra_tokens)
     special_token_ids = dict(
         zip(
             special_tokens,
@@ -1805,7 +1808,76 @@ def test_a_delegate_span_is_never_spoken_and_gives_its_task_once_closed(
         for result in results
     ] == spoken_ids
     assert [result["text"] for result in results] == texts
-    assert [result["delegates"] for result in results] == delegates
+    assert [result["delegates"] for result in results] == [
+        [{"task": task} for task in unit] for unit in delegates
+    ]
+
+
+def test_sage_delegate_unit_returns_a_silent_query_and_reads_the_answer_before_media() -> (
+    None
+):
+    tokenizer = duplex_tokenizer(
+        extra_tokens=("<|delegate|>", "<|im_start|>", "<|im_end|>")
+    )
+    tokenizer.decode.side_effect = lambda ids, skip_special_tokens: (
+        '{"query":"weather?"}' if ids else ""
+    )
+    tokenizer.encode.return_value = [OTHER_TOKEN_ID]
+    adapter = make_thinker_adapter(tokenizer)
+    request = OmniRequest(
+        None,
+        params=MiniCPMODuplexSampling(
+            greedy=True, force_listen_count=0, max_new_tokens_per_unit=2
+        ).model_dump(),
+    )
+    adapter.open(SESSION, request)
+    state = adapter.states[SESSION]
+    state.is_turn_ended = False
+    first = adapter.build(SESSION, audio_unit(0), step_plan_payload(request))
+    runner = duplex_runner(adapter.special)
+    action_id = tokenizer.convert_tokens_to_ids("<|delegate|>")
+    assert sample(
+        runner,
+        unit_logits({action_id: 5.0, PLAIN_TOKEN_ID: 10.0}),
+        [unit_request(state, generation_step=0)],
+    ) == [action_id]
+    assert sample(
+        runner,
+        unit_logits({PLAIN_TOKEN_ID: 5.0}),
+        [unit_request(state, generation_step=1)],
+    ) == [PLAIN_TOKEN_ID]
+    complete_unit(
+        adapter,
+        first,
+        prompt_length=FIRST_UNIT_PROMPT_LENGTH,
+        output_ids=[action_id, PLAIN_TOKEN_ID, adapter.special.chunk_eos],
+        generated_unit_ids=[PLAIN_TOKEN_ID],
+    )
+    assert first.stage_payload.data["delegates"] == [{"query": "weather?"}]
+    assert first.stage_payload.data["text"] == ""
+    assert first.stage_payload.data["talker_conditions"] == []
+    assert first.stage_payload.data["end_of_turn"]
+
+    result = '{"type":"delegate_result","content":"sunny <|listen|>"}'
+    adapter.control(SESSION, call_result(result))
+    media = step_plan_payload(request)
+    media.data["embedding_spans"] = [
+        dict(token_start=1, token_end=2, embedding_start=0, embedding_end=1)
+    ]
+    media.data["input_embeds"] = torch.zeros((1, 4))
+    following = adapter.build(SESSION, audio_unit(1), media)
+    tokenizer.encode.assert_called_once_with(
+        "tool\n" + result, add_special_tokens=False, split_special_tokens=True
+    )
+    assert following.input_ids.tolist() == [
+        adapter.special.unit_end,
+        tokenizer.convert_tokens_to_ids("<|im_start|>"),
+        OTHER_TOKEN_ID,
+        tokenizer.convert_tokens_to_ids("<|im_end|>"),
+        *UNIT_INPUT_IDS,
+    ]
+    assert following.unit_embedding_spans[0].start == len(following.input_ids) - 1
+    assert not adapter.states[SESSION].backend_token_ids
 
 
 BACKEND_START = DELEGATE_TOKENS.backend_start
