@@ -91,8 +91,6 @@ SPEECH_BUSY = "BUSY"
 CUT_SPEECH_NOTE = 'A tool result of {"status": "interrupted", "heard_prefix": ...} means the user cut you off and heard only heard_prefix.'
 # note (Jingwen): without this Qwen3.8-27B said the whole text again after a speech that failed part-way in 13 of 20 samples, and with it went on from heard_prefix in 20 of 20.
 FAILED_SPEECH_NOTE = 'A tool result of {"status": "failed", "heard_prefix": ...} means your speech broke off after the user heard heard_prefix; say only what comes after it.'
-# note (Jingwen): with thinking off Qwen3.8-27B called the speech tool in 12 of 24 first prompts without this and in 36 of 36 with it, and no prompt wording closed the gap. Every prompt uses it, so the model is never prompted once it has spoken for the utterance: with a silent tool or a silent action to choose instead, it repeated its answer after a completed speech in 10 of 49 and 22 of 50 samples.
-SPEECH_TOOL_CHOICE = "required"
 
 
 def tagged(content: str, style_starts: list[tuple[int, str]]) -> str:
@@ -261,6 +259,8 @@ class DialogConfig(ComponentConfig):
     max_history_chars: int = Field(default=MAX_HISTORY_CHARS, gt=0)
     max_text_chars: int = Field(default=16000, gt=0)
     speech_tool: str | None = None
+    # note (Jingwen): Qwen3.8-27B called the speech tool in 12 of 24 first prompts with automatic choice and in 36 of 36 with required choice.
+    speech_tool_choice: Literal["required", "auto"] = "required"
     max_inferences_per_utterance: int = Field(default=4, gt=0)
 
 
@@ -783,7 +783,7 @@ class Dialog(StreamComponent):
                     prompt_messages(self.messages),
                     self.reply_turn,
                     self.language,
-                    SPEECH_TOOL_CHOICE,
+                    self.config.speech_tool_choice,
                 )
             )
 
@@ -983,6 +983,10 @@ class Dialog(StreamComponent):
                     prompt,
                     turn,
                     self.language,
-                    (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+                    (
+                        None
+                        if self.config.speech_tool is None
+                        else self.config.speech_tool_choice
+                    ),
                 ),
             ]

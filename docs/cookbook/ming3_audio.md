@@ -84,6 +84,16 @@ Usage notes:
 - SeedTTS English WER is 1.227% and Chinese CER 0.747% with the draft, against 1.219% and 0.741% without it. One at a time, MTP output is identical to the server without a draft; the draft's is identical on 81 of 84 held-out transcripts and differs more on long answers. At 8 at a time, both agree with the server without a draft on 263-264 of 280 transcripts, because greedy decoding on this thinker depends on the batch.
 - The draft decodes synchronously. Keep `repetition_penalty=1`. The draft rejects a request `seed` when sampling; greedy and one-token requests still accept a seed. Standalone speech synthesis is unaffected.
 
+## Realtime audio cascade
+
+Start the profile from the repository root. It uses one Ming-3.0-audio-flash service on GPUs 0 and 1 for transcription, chat and speech synthesis.
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/ming3-audio/launch.yaml --enable-realtime --port 8097
+```
+
+Connect to `/v1/realtime`. Server VAD delimits each utterance. The ASR node sends it to Ming's transcription endpoint and the dialog stores the final transcript. The thinker receives text history and the definition of `tts_start(text)`. Its completed call goes through the dialog to Ming's speech endpoint, which returns 24 kHz PCM per sentence. The synthesizer publishes the spoken text for captions and alignment. Speaking during playback interrupts the reply. Ming uses automatic tool selection; the dialog also speaks a plain-text reply if the model omits the call.
+
 ## Function calls from audio
 
 Pass OpenAI function definitions in `tools` on `/v1/chat/completions` with text output. When the thinker calls a function, its reply contains `message.tool_calls` and a `tool_calls` finish reason. Execute the function in the client, then send the original conversation, the assistant's tool-call message, and a `role: tool` message with the matching `tool_call_id` and a string result. The checkpoint template renders tool results in conversation order.
