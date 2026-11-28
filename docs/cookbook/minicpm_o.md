@@ -123,6 +123,23 @@ The chat service starts before the pipeline, and one already answering on its po
 - `chat_template_kwargs` goes to the chat template of the rounds that may call tools. With thinking off, as in the example, Qwen3.8-27B picked the right tool, or none, on all 8 test tasks on an H100, and a weather task took 3 to 5 s; thinking took 2 to 3 s longer per task for the same answers.
 - `max_tool_rounds` (4) bounds the rounds of tool calls, and `request_timeout_s` (60) each request. A task the endpoint fails or leaves unanswered is answered with a short apology in the task's language.
 
+## Sage-Interaction
+
+[InternLM Sage-Interaction](https://huggingface.co/internlm/Sage-Interaction) uses the MiniCPM-o session pipeline for full-duplex audio and video calls. Supply a reference WAV at startup because the checkpoint ships its speech decoder without a speaker recording. From the repository root:
+
+```bash
+sgl-omni serve --model-path internlm/Sage-Interaction --variant session --enable-realtime \
+  --reference_audio examples/streaming_cascade/voices/vivian.wav --port 8000
+```
+
+On `/v1/realtime`, a `<|delegate|>` action emits `response.function_call_arguments.done` with name `delegate` and arguments such as `{"query":"What is the weather in Shanghai?"}`. Keep streaming microphone input while the lookup runs. Return the matching `call_id` in a `conversation.item.create` event:
+
+```json
+{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"<call_id>","output":"Shanghai is sunny and 15 degrees."}}
+```
+
+The server also accepts an output string containing a JSON `delegate_result` envelope. It associates the result with the original query and inserts a tool message before the next eligible audio unit. The same server-side task agent described under [Delegated tasks](#delegated-tasks) can execute the query.
+
 ## Text to speech
 
 `/v1/audio/speech` reads the given text aloud. MiniCPM-o prefills the text in one Thinker pass and conditions the Talker on each of its tokens, instead of generating the same words one token at a time. Set `language` to `Chinese` for Chinese text, and pass a base64 audio data URI as `ref_audio` to clone a voice.

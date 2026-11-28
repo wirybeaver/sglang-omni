@@ -35,6 +35,7 @@ class MiniCPMOThinkerSessionState:
     sampling: MiniCPMODuplexSampling
     is_turn_ended: bool = True
     is_prefix_pending: bool = True
+    is_delegate_unit: bool = False
     is_interrupt_pending: bool = False
     # Note (ruoyu): After a client stop the model, hearing only silence, resumes the stopped answer, so every unit listens until one carries the user's voice.
     is_listen_held: bool = False
@@ -108,7 +109,7 @@ class DuplexUnitRequestData(SGLangARRequestData):
     """One bounded generated unit appended to an SGLang streaming session."""
 
     thinker_state: MiniCPMOThinkerSessionState
-    # note (0xtoward): Index of the unit's <unit> among its own token ids.
+    # note (0xtoward): Start of the unit, including any tool message immediately before its <unit>.
     unit_token_index: int
     # note (Junnan Li): Each entry is (token id, thinker hidden state, ends the turn).
     talker_conditions: list[tuple[int, torch.Tensor, bool]] = field(

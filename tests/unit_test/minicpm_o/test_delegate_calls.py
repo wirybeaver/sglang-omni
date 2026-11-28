@@ -47,7 +47,7 @@ def voice(
             is_listen=False,
             model_end_of_turn=end_of_turn,
             is_speech_cut=False,
-            delegates=list(delegates),
+            delegates=[{"task": task} for task in delegates],
         ),
         None,
         turn=turn,

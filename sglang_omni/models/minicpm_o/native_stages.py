@@ -314,7 +314,7 @@ class SpeechHooks(BatchedSessionHooks):
         waveform: np.ndarray | None,
         *,
         text: str,
-        delegates: list[str],
+        delegates: list[dict[str, str]],
         end_of_turn: bool,
         is_speech_cut: bool,
         eos: bool,

@@ -295,7 +295,7 @@ def speech_append(
     is_listen: bool,
     end_of_turn: bool = False,
     eos: bool = False,
-    delegates: list[str] | None = None,
+    delegates: list[dict[str, str]] | None = None,
 ) -> SessionAppend:
     return SessionAppend(
         chunk=TimedChunk("text", 0, 1000, 0, None, eos=eos),
@@ -561,7 +561,7 @@ def test_a_units_delegates_ride_its_own_voice_chunk_not_the_turn_end_it_closes()
         chunks,
         codec_tokens=SPEAKING_TOKENS,
         is_listen=False,
-        delegates=["weather in Nanjing"],
+        delegates=[{"task": "weather in Nanjing"}],
     )
     append.payload.data["speech_turn_start"] = True
     append.payload.data["ends_previous_turn"] = True
@@ -571,4 +571,4 @@ def test_a_units_delegates_ride_its_own_voice_chunk_not_the_turn_end_it_closes()
     assert [
         (chunk.turn, chunk.payload["end_of_turn"], chunk.payload["delegates"])
         for chunk in chunks
-    ] == [(0, False, []), (0, True, []), (1, False, ["weather in Nanjing"])]
+    ] == [(0, False, []), (0, True, []), (1, False, [{"task": "weather in Nanjing"}])]

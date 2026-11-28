@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.models.minicpm_o.sage_interaction import SAGE_DELEGATE_TOKEN
+
 REQUIRED_SPECIAL_TOKENS = (
     "<unit>",
     "</unit>",
@@ -61,6 +63,7 @@ class MiniCPMOSpecialTokenIds:
     forbidden: frozenset[int]
     # None for a tokenizer without the delegate tokens.
     delegate_tokens: DelegateTokenIds | None
+    delegate_action: int | None = None
 
 
 def token_id_of(tokenizer: PreTrainedTokenizerBase, token: str) -> int | None:
@@ -142,6 +145,7 @@ def resolve_special_token_ids(
             }
         ),
         delegate_tokens=delegate_tokens,
+        delegate_action=token_id_of(tokenizer, SAGE_DELEGATE_TOKEN),
     )
 
 

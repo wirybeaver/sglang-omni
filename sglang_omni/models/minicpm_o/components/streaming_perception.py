@@ -17,6 +17,11 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import (
     StreamingAudioChunk,
 )
 from sglang_omni.models.minicpm_o.components.whisper_encoder import AudioEncoderState
+from sglang_omni.models.minicpm_o.sage_interaction import (
+    SAGE_DELEGATE_TOKEN,
+    sage_instructions,
+)
+from sglang_omni.models.minicpm_o.special_tokens import token_id_of
 from sglang_omni.proto.session import ResourceUsage
 from sglang_omni.scheduling.speaker_cache import estimate_cache_bytes
 
@@ -183,6 +188,7 @@ class MiniCPMOPerceptionState:
     window_start_frame: int = 0
     unit_token_id: int = field(init=False)
     image_marker_ids: dict[str, int] = field(init=False)
+    audio_markers: tuple[int, int] | None = None
     is_open: bool = True
 
     def __post_init__(self) -> None:
@@ -213,6 +219,14 @@ class MiniCPMOPerceptionState:
             max_slice_nums=max_slice_nums,
             mel_filter_bank=mel_filter_bank,
         )
+        if token_id_of(tokenizer, SAGE_DELEGATE_TOKEN) is not None:
+            state.audio_markers = (
+                tokenizer.convert_tokens_to_ids("<|audio_start|>"),
+                tokenizer.convert_tokens_to_ids("<|audio_end|>"),
+            )
+            prompt = prompt or sage_instructions()
+        else:
+            prompt = prompt or "Streaming Omni Conversation."
         prompt_ids = list(
             tokenizer.encode(
                 f"<|im_start|>system\n{prompt}\n", add_special_tokens=False
@@ -461,7 +475,12 @@ class MiniCPMOPerceptionState:
                 token_ids.append(self.image_marker_ids[f"<{marker}>"])
                 add_embeds(slice_embeds, "image")
                 token_ids.append(self.image_marker_ids[f"</{marker}>"])
-        add_embeds(audio_embeds)
+        if self.audio_markers is None:
+            add_embeds(audio_embeds)
+        else:
+            token_ids.append(self.audio_markers[0])
+            add_embeds(audio_embeds)
+            token_ids.append(self.audio_markers[1])
         return PerceptionStepPlan(
             token_ids=token_ids,
             input_embeds=torch.cat(embedding_blocks, dim=0),
