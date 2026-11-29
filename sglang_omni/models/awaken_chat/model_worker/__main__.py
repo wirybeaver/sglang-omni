@@ -19,9 +19,10 @@ from awaken_chat.frame import (
 )
 from awaken_chat.inference.params import LIVE, SessionLimits
 from awaken_chat.inference.sampling import apply_repetition_penalty
-from awaken_chat.models.ear import MAX_SESSION_S, StreamingEar
+from awaken_chat.models.ear import MAX_SESSION_S
 from awaken_chat.models.loaders import LoadedModel, load_model
 from decoder_slots import DecoderSlots
+from streaming_encoder import WindowedStreamingEar
 
 # note (wirybeaver): Match the live renderer's maximum voiced run before flushing HiFT.
 MAX_VOCODER_TOKENS = 300
@@ -54,7 +55,7 @@ class AwakenConversation:
             self.generator.seed()
         else:
             self.generator.manual_seed(seed % (1 << 64))
-        self.ear = StreamingEar(model.model.ear, model.feature_extractor)
+        self.ear = WindowedStreamingEar(model.model.ear, model.feature_extractor)
         self.vocoder: StreamingDetokSession | None = None
         self.text_id = TEXT.pad
         self.audio_ids = [AUDIO.pad] * model.model.group_size
