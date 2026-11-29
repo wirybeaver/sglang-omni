@@ -142,6 +142,20 @@ Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `im
 
 [Full-Duplex-Bench](#what-is-measured) measures a native full-duplex deployment.
 
+### Awaken-FunAudioChat
+
+On Linux with CUDA, install Awaken’s Transformers 4.52 runtime in a separate environment.
+
+```bash
+uv venv --python 3.11 .venv-awaken
+export AWAKEN_PYTHON="$PWD/.venv-awaken/bin/python"
+uv pip install --python "$AWAKEN_PYTHON" torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python "$AWAKEN_PYTHON" 'awaken-chat @ git+https://github.com/avera-labs/AwakenFullDuplex-FunAudioChat.git@b6b9e4c2c28f9dea93dec1f91f97827fb3094fd4'
+sgl-omni serve --enable-realtime --model-path openmartdev/AwakenFullDuplex-FunAudioChat
+```
+
+The server admits four concurrent sessions by default. Set `--max_sessions 1` for a single caller. Stream 24 kHz mono PCM16 continuously, including silence. Ready sessions share backbone and speech-code forwards on a 200 ms clock. Each session owns its microphone history, KV cache slots and streaming vocoder state. The vocoder uses the PyTorch backend.
+
 ### Native Full Duplex: PersonaPlex
 
 [PersonaPlex](https://huggingface.co/nvidia/personaplex-7b-v1) is served for full duplex with its `session` variant; [PersonaPlex](../cookbook/personaplex.md) covers its installation and offline usage.
