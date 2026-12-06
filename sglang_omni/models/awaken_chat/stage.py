@@ -37,7 +37,13 @@ class SessionSlot:
 
 
 class AwakenWorker:
-    def __init__(self, model_path: str, gpu_id: int, max_sessions: int) -> None:
+    def __init__(
+        self,
+        model_path: str,
+        gpu_id: int,
+        max_sessions: int,
+        enable_encoder_cuda_graph: bool,
+    ) -> None:
         python = os.environ.get("AWAKEN_PYTHON")
         if not python:
             raise ValueError(
@@ -57,6 +63,7 @@ class AwakenWorker:
                     model_path,
                     str(gpu_id),
                     str(max_sessions),
+                    str(int(enable_encoder_cuda_graph)),
                 ],
                 pass_fds=(worker_socket.fileno(),),
             )
@@ -182,9 +189,12 @@ class AwakenSessionScheduler(SessionScheduler):
 
 
 def create_scheduler(
-    model_path: str, max_sessions: int, gpu_id: int = 0
+    model_path: str,
+    max_sessions: int,
+    enable_encoder_cuda_graph: bool = False,
+    gpu_id: int = 0,
 ) -> SessionScheduler:
-    worker = AwakenWorker(model_path, gpu_id, max_sessions)
+    worker = AwakenWorker(model_path, gpu_id, max_sessions, enable_encoder_cuda_graph)
     return AwakenSessionScheduler(
         AwakenSessionHooks(worker, max_sessions), max_sessions
     )

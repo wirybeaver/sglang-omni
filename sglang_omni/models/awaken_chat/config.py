@@ -16,6 +16,7 @@ class AwakenChatPipelineConfig(PipelineConfig):
     realtime_deployment_factory: ClassVar[str] = (
         "sglang_omni.models.awaken_chat.realtime.create_realtime_deployment"
     )
+    enable_encoder_cuda_graph: bool = False
     max_sessions: int = Field(default=4, ge=1)
     stages: list[StageConfig] = [
         StageConfig(
@@ -28,8 +29,11 @@ class AwakenChatPipelineConfig(PipelineConfig):
         )
     ]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, int]:
-        return {"max_sessions": self.max_sessions}
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, int | bool]:
+        return {
+            "max_sessions": self.max_sessions,
+            "enable_encoder_cuda_graph": self.enable_encoder_cuda_graph,
+        }
 
 
 EntryClass = AwakenChatPipelineConfig
