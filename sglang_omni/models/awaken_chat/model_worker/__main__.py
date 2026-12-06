@@ -19,9 +19,11 @@ from awaken_chat.frame import (
 )
 from awaken_chat.inference.params import LIVE, SessionLimits
 from awaken_chat.inference.sampling import apply_repetition_penalty
-from awaken_chat.models.ear import MAX_SESSION_S, StreamingEar
+from awaken_chat.models.ear import MAX_SESSION_S
 from awaken_chat.models.loaders import LoadedModel, load_model
 from decoder_slots import DecoderSlots
+from encoder_graph import EncoderGraphs, MelWindowCollector
+from streaming_encoder import WindowedStreamingEar
 
 # note (wirybeaver): Match the live renderer's maximum voiced run before flushing HiFT.
 MAX_VOCODER_TOKENS = 300
@@ -48,13 +50,14 @@ class AwakenConversation:
     ) -> None:
         self.codec = codec
         self.slot = slot
+        self.prompt_tokens = position
         self.position = position
         self.generator = torch.Generator(device=model.device)
         if seed is None:
             self.generator.seed()
         else:
             self.generator.manual_seed(seed % (1 << 64))
-        self.ear = StreamingEar(model.model.ear, model.feature_extractor)
+        self.ear = WindowedStreamingEar(model.model.ear, model.feature_extractor)
         self.vocoder: StreamingDetokSession | None = None
         self.text_id = TEXT.pad
         self.audio_ids = [AUDIO.pad] * model.model.group_size
@@ -166,7 +169,11 @@ class AwakenBatch:
     """Advance one frame per ready session, then decode the voiced rows together."""
 
     def __init__(
-        self, model: LoadedModel, codec: AudioDetokenizer, capacity: int
+        self,
+        model: LoadedModel,
+        codec: AudioDetokenizer,
+        capacity: int,
+        enable_encoder_cuda_graph: bool = False,
     ) -> None:
         self.model = model
         self.codec = codec
@@ -179,6 +186,11 @@ class AwakenBatch:
         )
         self.sessions: dict[int, AwakenConversation] = {}
         self.quiet_codes = sorted(AUDIO.quiet)
+        self.encoder = (
+            EncoderGraphs(model.model.ear, capacity)
+            if enable_encoder_cuda_graph
+            else None
+        )
 
     def open(self, slot: int, instructions: str, seed: int | None) -> None:
         ids = self.model.prompt_ids(system_prompt(instructions))
@@ -186,6 +198,11 @@ class AwakenBatch:
         self.sessions[slot] = AwakenConversation(
             self.model, self.codec, slot, position, seed
         )
+
+        if self.encoder is not None:
+            self.sessions[slot].ear.tower = MelWindowCollector()
+        else:
+            pass
 
     def generate(
         self, sessions: list[AwakenConversation], features: list[torch.Tensor]
@@ -298,10 +315,17 @@ class AwakenBatch:
                 else:
                     active.append(session)
                     features.append(available[frame])
-            if active:
-                self.generate(active, features)
+            if not active:
+                continue
+            elif self.encoder is not None:
+                features = self.encoder.step(
+                    features,
+                    [session.slot for session in active],
+                    [session.position - session.prompt_tokens for session in active],
+                )
             else:
                 pass
+            self.generate(active, features)
         for row, (slot, _, eos) in enumerate(units):
             if eos and not replies[row][0]:
                 try:
@@ -316,12 +340,18 @@ class AwakenBatch:
 
 
 @torch.inference_mode()
-def serve(connection: Connection, model_path: str, gpu_id: int, capacity: int) -> None:
+def serve(
+    connection: Connection,
+    model_path: str,
+    gpu_id: int,
+    capacity: int,
+    enable_encoder_cuda_graph: bool,
+) -> None:
     torch.cuda.set_device(gpu_id)
     device = torch.device("cuda", gpu_id)
     model = load_model(model_path, device=device)
     codec = AudioDetokenizer.load(device=device, prefer_trt=False)
-    batch = AwakenBatch(model, codec, capacity)
+    batch = AwakenBatch(model, codec, capacity, enable_encoder_cuda_graph)
     connection.send((None, []))
     while True:
         try:
@@ -345,6 +375,12 @@ def serve(connection: Connection, model_path: str, gpu_id: int, capacity: int) -
 
 if __name__ == "__main__":
     with Connection(int(sys.argv[1])) as worker_connection:
-        serve(worker_connection, sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+        serve(
+            worker_connection,
+            sys.argv[2],
+            int(sys.argv[3]),
+            int(sys.argv[4]),
+            bool(int(sys.argv[5])),
+        )
 else:
     pass
